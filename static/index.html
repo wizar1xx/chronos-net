@@ -1,0 +1,87 @@
+﻿<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>ChronosNet — Distributed Task Queue</title>
+    <style>
+        body { font-family: system-ui, sans-serif; background: #090d16; color: #e2e8f0; margin: 0; padding: 2rem; }
+        .wrap { max-width: 1100px; margin: 0 auto; }
+        header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; border-bottom: 1px solid #1e293b; padding-bottom: 1rem; }
+        .controls { display: flex; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
+        button { background: #2563eb; color: #fff; border: none; padding: 0.6rem 1rem; border-radius: 6px; font-weight: 600; cursor: pointer; }
+        button:hover { background: #1d4ed8; }
+        button.warn { background: #d97706; }
+        button.danger { background: #dc2626; }
+        button.sm { padding: 0.25rem 0.6rem; font-size: 0.8rem; background: #334155; }
+        .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1rem; margin-bottom: 1.5rem; }
+        .stat-box { background: #111827; border: 1px solid #1f2937; padding: 1rem; border-radius: 8px; }
+        .stat-box span { color: #9ca3af; font-size: 0.85rem; }
+        .stat-box h2 { margin: 0.25rem 0 0; font-size: 1.6rem; }
+        table { width: 100%; border-collapse: collapse; background: #111827; border-radius: 8px; overflow: hidden; }
+        th, td { padding: 0.75rem 1rem; text-align: left; border-bottom: 1px solid #1f2937; font-size: 0.9rem; }
+        th { background: #1f2937; color: #9ca3af; font-weight: 600; }
+        .tag { padding: 0.2rem 0.5rem; border-radius: 4px; font-size: 0.75rem; font-weight: 700; }
+        .PENDING { background: #374151; color: #f3f4f6; }
+        .RUNNING { background: #1d4ed8; color: #dbeafe; }
+        .COMPLETED { background: #065f46; color: #a7f3d0; }
+        .DEAD { background: #991b1b; color: #fecaca; }
+        .err { color: #f87171; font-size: 0.8rem; }
+    </style>
+</head>
+<body>
+<div class="wrap">
+    <header>
+        <h1>ChronosNet Task Broker</h1>
+        <span>3 Async Workers Active</span>
+    </header>
+    <div class="controls">
+        <button onclick="spawn('send_email', {to: 'user@example.com'}, 0)">+ Обычная задача (Email)</button>
+        <button onclick="spawn('generate_report', {month: 'Dec'}, 5)">+ Отложенная (через 5 сек)</button>
+        <button class="warn" onclick="spawn('flaky_webhook', {url: '/hook'}, 0)">+ Нестабильный Webhook (Retry)</button>
+        <button class="danger" onclick="spawn('broken_payment', {amount: 500}, 0)">+ Битая задача (в DLQ)</button>
+    </div>
+    <div class="stats">
+        <div class="stat-box"><span>В очереди (PENDING)</span><h2 id="s-PENDING">0</h2></div>
+        <div class="stat-box"><span>В работе (RUNNING)</span><h2 id="s-RUNNING">0</h2></div>
+        <div class="stat-box"><span>Выполнено (COMPLETED)</span><h2 id="s-COMPLETED">0</h2></div>
+        <div class="stat-box"><span>Карантин (DEAD / DLQ)</span><h2 id="s-DEAD">0</h2></div>
+    </div>
+    <table>
+        <thead><tr><th>ID</th><th>Тип задачи</th><th>Статус</th><th>Попытки</th><th>Воркер</th><th>Ошибка / Детали</th><th>Действие</th></tr></thead>
+        <tbody id="rows"></tbody>
+    </table>
+</div>
+<script>
+    async function spawn(task_type, payload, delay_sec) {
+        await fetch('/api/tasks', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({task_type, payload, delay_sec})
+        });
+        refresh();
+    }
+    async function requeue(id) {
+        await fetch(`/api/tasks/${id}/retry`, {method: 'POST'});
+        refresh();
+    }
+    async function refresh() {
+        const res = await fetch('/api/state');
+        const data = await res.json();
+        ['PENDING', 'RUNNING', 'COMPLETED', 'DEAD'].forEach(st => {
+            document.getElementById(`s-${st}`).innerText = data.stats[st] || 0;
+        });
+        document.getElementById('rows').innerHTML = data.tasks.map(t => `
+            <tr>
+                <td>#${t.id}</td>
+                <td><b>${t.task_type}</b></td>
+                <td><span class="tag ${t.status}">${t.status}</span></td>
+                <td>${t.attempts} / ${t.max_retries}</td>
+                <td>${t.worker_id || '—'}</td>
+                <td class="err">${t.last_error || t.payload}</td>
+                <td>${t.status === 'DEAD' ? `<button class="sm" onclick="requeue(${t.id})">Retry</button>` : ''}</td>
+            </tr>`).join('');
+    }
+    refresh(); setInterval(refresh, 1000);
+</script>
+</body>
+</html>
